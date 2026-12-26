@@ -1,0 +1,102 @@
+diff --git a/main.cpp b/main.cpp
+index e5a3aaf..d3fe1f0 100644
+--- a/main.cpp
++++ b/main.cpp
+@@ -908,8 +908,9 @@ public:
+   void handle_touch_and_button() {
+     int x, y;
+     uint32_t buttons = SDL_GetMouseState(&x, &y);
++    const Uint8* kb = SDL_GetKeyboardState(NULL);
+     const bool left_click = (buttons & SDL_BUTTON_LMASK) != 0;
+-    const bool right_click = (buttons & SDL_BUTTON_RMASK) != 0;
++    const bool right_click = ((buttons & SDL_BUTTON_RMASK) != 0) || kb[SDL_SCANCODE_ESCAPE] || kb[SDL_SCANCODE_BACKSPACE] || kb[SDL_SCANCODE_SPACE];
+     if (left_click) {
+       left_release_sent = false;
+       systemTask.PushMessage(Pinetime::System::Messages::OnTouchEvent);
+@@ -1123,6 +1124,9 @@ int main(int argc, char** argv) {
+   Framework fw(fw_status_window_visible, 240, 240);
+ 
+   while (1) {
++#ifdef __APPLE__
++    monitor_sdl_main_thread_tick();
++#endif
+     fw.handle_keys(); // key event polling
+     fw.handle_touch_and_button();
+     fw.refresh();
+diff --git a/sim/displayapp/LittleVgl.cpp b/sim/displayapp/LittleVgl.cpp
+index ab9896b..991846d 100644
+--- a/sim/displayapp/LittleVgl.cpp
++++ b/sim/displayapp/LittleVgl.cpp
+@@ -13,6 +13,8 @@
+ 
+ #include <SDL.h>
+ #include <array>
++#include <cstdlib>
++#include <cstring>
+ 
+ using namespace Pinetime::Components;
+ 
+@@ -190,35 +192,24 @@ extern monitor_t monitor;
+ 
+ // positive height moves screen down (draw y=0 to y=height)
+ // negative height moves screen up   (draw y=height to y=0)
+-void MoveScreen(lv_disp_drv_t* disp_drv, int16_t height) {
++void MoveScreen(lv_disp_drv_t* /*disp_drv*/, int16_t height) {
+   if (height == 0)
+     return; // nothing to do
+ 
+-  const int sdl_width = 240;
+-  const int sdl_height = 240;
+-  auto renderer = monitor.renderer;
+-
+-  constexpr size_t zoom = MONITOR_ZOOM;
+-  const Uint32 format = SDL_PIXELFORMAT_RGBA8888;
+-  SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, sdl_width * zoom, sdl_height * zoom, 32, format);
+-  SDL_RenderReadPixels(renderer, NULL, format, surface->pixels, surface->pitch);
+-  uint8_t* pixels = (uint8_t*) surface->pixels;
+-
+-  std::array<lv_color16_t, 240 * 240> color_p;
+-  for (int hi = 0; hi < sdl_height; hi++) {
+-    for (int wi = 0; wi < sdl_width; wi++) {
+-      auto red = pixels[hi * surface->pitch * zoom + wi * 4 * zoom + 3];   // red
+-      auto green = pixels[hi * surface->pitch * zoom + wi * 4 * zoom + 2]; // greeen
+-      auto blue = pixels[hi * surface->pitch * zoom + wi * 4 * zoom + 1];  // blue
+-      color_p.at(hi * sdl_width + wi) = LV_COLOR_MAKE(red, green, blue);
+-    }
++  constexpr int sdl_width = 240;
++  constexpr int sdl_height = 240;
++  int abs_h = std::abs(height);
++  if (abs_h >= sdl_height) {
++    return;
+   }
+-  int16_t buffer_height = sdl_height - abs(height);
+-  if (height >= 0) {
+-    DrawBuffer(disp_drv, 0, height, sdl_width, sdl_height, (uint8_t*) color_p.data(), sdl_width * buffer_height * 2);
++
++  size_t copy_pixels = static_cast<size_t>(sdl_height - abs_h) * sdl_width;
++  if (height > 0) {
++    std::memmove(&monitor.tft_fb[abs_h * sdl_width], &monitor.tft_fb[0], copy_pixels * sizeof(uint32_t));
+   } else {
+-    DrawBuffer(disp_drv, 0, 0, sdl_width, sdl_height, (uint8_t*) (&color_p.at(sdl_width * abs(height))), sdl_width * buffer_height * 2);
++    std::memmove(&monitor.tft_fb[0], &monitor.tft_fb[abs_h * sdl_width], copy_pixels * sizeof(uint32_t));
+   }
++  monitor.sdl_refr_qry = true;
+ }
+ 
+ void LittleVgl::FlushDisplay(const lv_area_t* area, lv_color_t* color_p) {
+diff --git a/sim/nrfx/hal/nrf_gpio.cpp b/sim/nrfx/hal/nrf_gpio.cpp
+index 1eadf4d..1d4dbca 100644
+--- a/sim/nrfx/hal/nrf_gpio.cpp
++++ b/sim/nrfx/hal/nrf_gpio.cpp
+@@ -25,8 +25,9 @@ uint32_t nrf_gpio_pin_read(uint32_t pin_number)
+   if (pin_number == Pinetime::PinMap::Button) {
+     int x, y;
+     uint32_t buttons = SDL_GetMouseState(&x, &y);
+-    bool right_click = (buttons & SDL_BUTTON_RMASK) != 0;
+-    return right_click;
++    const Uint8* kb = SDL_GetKeyboardState(NULL);
++    bool side_button = ((buttons & SDL_BUTTON_RMASK) != 0) || kb[SDL_SCANCODE_ESCAPE] || kb[SDL_SCANCODE_BACKSPACE] || kb[SDL_SCANCODE_SPACE];
++    return side_button;
+   }
+   else if (pin_number == Pinetime::PinMap::Motor)
+   {

@@ -1,0 +1,77 @@
+diff --git a/display/monitor.c b/display/monitor.c
+index 53534f4..fddd050 100644
+--- a/display/monitor.c
++++ b/display/monitor.c
+@@ -95,7 +95,9 @@ static volatile bool sdl_quit_qry = false;
+ void monitor_init(void)
+ {
+     monitor_sdl_init();
++#ifndef __APPLE__
+     lv_task_create(sdl_event_handler, 10, LV_TASK_PRIO_HIGH, NULL);
++#endif
+ }
+ 
+ /**
+@@ -124,9 +126,11 @@ void monitor_flush(lv_disp_drv_t * disp_drv, const lv_area_t * area, lv_color_t
+     int32_t y;
+ #if LV_COLOR_DEPTH != 24 && LV_COLOR_DEPTH != 32    /*32 is valid but support 24 for backward compatibility too*/
+     int32_t x;
+-    for(y = area->y1; y <= area->y2 && y < disp_drv->ver_res; y++) {
++    for(y = area->y1; y <= area->y2 && y < disp_drv->ver_res && y < LV_VER_RES_MAX; y++) {
+         for(x = area->x1; x <= area->x2; x++) {
+-            monitor.tft_fb[y * disp_drv->hor_res + x] = lv_color_to32(*color_p);
++            if(y >= 0 && x >= 0 && x < disp_drv->hor_res && x < LV_HOR_RES_MAX) {
++                monitor.tft_fb[y * disp_drv->hor_res + x] = lv_color_to32(*color_p);
++            }
+             color_p++;
+         }
+ 
+@@ -144,9 +148,11 @@ void monitor_flush(lv_disp_drv_t * disp_drv, const lv_area_t * area, lv_color_t
+ 
+     /* TYPICALLY YOU DO NOT NEED THIS
+      * If it was the last part to refresh update the texture of the window.*/
++#ifndef __APPLE__
+     if(lv_disp_flush_is_last(disp_drv)) {
+         monitor_sdl_refr(NULL);
+     }
++#endif
+ 
+     /*IMPORTANT! It must be called to tell the system the flush is ready*/
+     lv_disp_flush_ready(disp_drv);
+@@ -204,9 +210,11 @@ void monitor_flush2(lv_disp_drv_t * disp_drv, const lv_area_t * area, lv_color_t
+ 
+     /* TYPICALLY YOU DO NOT NEED THIS
+      * If it was the last part to refresh update the texture of the window.*/
++#ifndef __APPLE__
+     if(lv_disp_flush_is_last(disp_drv)) {
+         monitor_sdl_refr(NULL);
+     }
++#endif
+ 
+     /*IMPORTANT! It must be called to tell the system the flush is ready*/
+     lv_disp_flush_ready(disp_drv);
+@@ -305,6 +313,12 @@ int quit_filter(void * userdata, SDL_Event * event)
+     return 1;
+ }
+ 
++void monitor_sdl_main_thread_tick(void)
++{
++    sdl_event_handler(NULL);
++    monitor_sdl_refr(NULL);
++}
++
+ static void monitor_sdl_clean_up(void)
+ {
+     SDL_DestroyTexture(monitor.texture);
+diff --git a/display/monitor.h b/display/monitor.h
+index 6ef4d6d..0e97424 100644
+--- a/display/monitor.h
++++ b/display/monitor.h
+@@ -43,6 +43,7 @@ extern "C" {
+ void monitor_init(void);
+ void monitor_flush(lv_disp_drv_t * disp_drv, const lv_area_t * area, lv_color_t * color_p);
+ void monitor_flush2(lv_disp_drv_t * disp_drv, const lv_area_t * area, lv_color_t * color_p);
++void monitor_sdl_main_thread_tick(void);
+ 
+ /**********************
+  *      MACROS

@@ -1,0 +1,283 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+SIM_DIR="$ROOT/InfiniSim"
+SIM_BUILD="$SIM_DIR/build"
+FW_DIR="$SIM_DIR/InfiniTime"
+PATCH_DIR="$ROOT/patches"
+OUT_DIR="$ROOT/out"
+VENV_DIR="$ROOT/.venv"
+VENV_PY="$VENV_DIR/bin/python"
+
+# Known-good upstream InfiniSim commit matching patches/*.patch
+INFINISIM_COMMIT="95ab7a1eaadbb45cdd6698a5cfd9c082c73eb596"
+
+BREW_PREFIX=""
+if command -v brew >/dev/null 2>&1; then
+  BREW_PREFIX="$(brew --prefix)"
+elif [[ -d /opt/homebrew ]]; then
+  BREW_PREFIX="/opt/homebrew"
+elif [[ -d /usr/local ]]; then
+  BREW_PREFIX="/usr/local"
+fi
+
+if [[ -n "$BREW_PREFIX" ]]; then
+  export PATH="$VENV_DIR/bin:$SIM_DIR/node_modules/.bin:$BREW_PREFIX/bin:$PATH"
+else
+  export PATH="$VENV_DIR/bin:$SIM_DIR/node_modules/.bin:$PATH"
+fi
+
+JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+
+usage() {
+  cat <<'EOF'
+PineTime macOS Watch Face Workshop (./pt)
+
+Usage:
+  ./pt setup                                Clone InfiniSim/InfiniTime, apply macOS patches, install deps
+  ./pt preview [--zoom N] [--hide-status]   Rebuild InfiniSim & open native macOS preview window
+  ./pt build-sim [--zoom N]                 Rebuild InfiniSim without launching window
+  ./pt new-face <Name> [--title "Label"]    Scaffold & register a new watch face
+  ./pt remove-face <Name>                   Remove & unregister a custom watch face
+  ./pt list-faces                           List all registered watch faces
+  ./pt build                                Build ARM firmware + DFU .zip via Docker
+  ./pt scan [--all] [--timeout N]           Scan for PineTime over BLE & show device info
+  ./pt flash [path/to/dfu.zip] [flags...]   Flash latest (or given) DFU .zip over BLE
+  ./pt status                               Show InfiniTime git status & built artifacts
+
+Simulator shortcuts (while preview window is focused):
+  Left click / drag             : Tap / swipe
+  Right click / Esc / Space     : Side button (back / wake / sleep; Delete/Backspace also works)
+  Arrow keys                    : Swipe directions
+  i / I                         : PNG screenshot / GIF capture (saved in InfiniSim/build/)
+  s / S                         : +/- 500 steps
+  h / H                         : Heart rate +/- / stop
+  v / V                         : Battery +/-  (c / C: charging on/off)
+  b / B                         : BLE on/off   (w / W: weather on/off)
+EOF
+}
+
+require_setup() {
+  if [[ ! -d "$SIM_DIR" || ! -d "$FW_DIR" || ! -x "$VENV_PY" ]]; then
+    echo "Workspace is not initialized yet. Run './pt setup' first." >&2
+    exit 1
+  fi
+}
+
+apply_patch_if_needed() {
+  local repo_dir="$1"
+  local patch_file="$2"
+  local label="$3"
+
+  if git -C "$repo_dir" apply --reverse --check "$patch_file" >/dev/null 2>&1; then
+    echo "  [ok] $label patch already applied"
+  elif git -C "$repo_dir" apply --check "$patch_file" >/dev/null 2>&1; then
+    git -C "$repo_dir" apply "$patch_file"
+    echo "  [applied] $label patch"
+  else
+    echo "Warning: Could not cleanly apply $patch_file to $repo_dir (it may already have custom edits)." >&2
+  fi
+}
+
+cmd_setup() {
+  echo "=== 1/6 Checking macOS prerequisites ==="
+  for tool in git brew node npm python3; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+      echo "Missing required tool: $tool" >&2
+      echo "Install Homebrew (https://brew.sh) and run: brew install cmake ninja sdl2 libpng node python" >&2
+      exit 1
+    fi
+  done
+
+  local missing_formulae=()
+  for formula in cmake ninja sdl2 libpng; do
+    if ! brew list --formula "$formula" >/dev/null 2>&1; then
+      missing_formulae+=("$formula")
+    fi
+  done
+  if [[ ${#missing_formulae[@]} -gt 0 ]]; then
+    echo "Installing Homebrew dependencies: ${missing_formulae[*]}"
+    brew install "${missing_formulae[@]}"
+  else
+    echo "  [ok] Homebrew packages (cmake, ninja, sdl2, libpng) already installed"
+  fi
+
+  echo "=== 2/6 Cloning InfiniSim + InfiniTime submodules ==="
+  if [[ ! -d "$SIM_DIR/.git" ]]; then
+    git clone --recursive https://github.com/InfiniTimeOrg/InfiniSim.git "$SIM_DIR"
+    git -C "$SIM_DIR" checkout "$INFINISIM_COMMIT"
+    git -C "$SIM_DIR" submodule update --init --recursive
+  else
+    echo "  [ok] $SIM_DIR already exists (skipping clone)"
+  fi
+
+  echo "=== 3/6 Applying macOS compatibility patches ==="
+  apply_patch_if_needed "$SIM_DIR" "$PATCH_DIR/infinisim-macos.patch" "InfiniSim"
+  apply_patch_if_needed "$SIM_DIR/lv_drivers" "$PATCH_DIR/lv_drivers-macos.patch" "lv_drivers"
+  apply_patch_if_needed "$FW_DIR" "$PATCH_DIR/infinitime-macos.patch" "InfiniTime"
+
+  echo "=== 4/6 Installing lv_font_conv (Node.js) ==="
+  if [[ ! -x "$SIM_DIR/node_modules/.bin/lv_font_conv" ]]; then
+    npm --prefix "$SIM_DIR" install lv_font_conv@1.5.2
+  else
+    echo "  [ok] lv_font_conv already installed"
+  fi
+
+  echo "=== 5/6 Setting up Python virtualenv (.venv) ==="
+  local py_bin="python3"
+  if [[ -n "$BREW_PREFIX" && -x "$BREW_PREFIX/bin/python3" ]]; then
+    py_bin="$BREW_PREFIX/bin/python3"
+  fi
+  if [[ ! -x "$VENV_PY" ]]; then
+    "$py_bin" -m venv "$VENV_DIR"
+  fi
+  "$VENV_DIR/bin/pip" install -q -r "$ROOT/requirements.txt"
+  echo "  [ok] Python dependencies installed (bleak, Pillow)"
+
+  echo "=== 6/6 Checking Docker image (infinitime/infinitime-build) ==="
+  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    docker pull infinitime/infinitime-build
+  else
+    echo "  [skip] Docker daemon is not running — simulator preview works without Docker."
+    echo "         Start Docker Desktop, OrbStack, or Colima before running './pt build'."
+  fi
+
+  echo ""
+  echo "Setup complete! Next steps:"
+  echo "  ./pt preview          # Build & launch macOS simulator"
+  echo "  ./pt new-face MyFace  # Scaffold a new custom watch face"
+  echo "  ./pt build            # Compile ARM firmware DFU .zip (requires Docker)"
+  echo "  ./pt scan             # Scan for your PineTime over BLE"
+  echo "  ./pt flash            # Flash the latest DFU .zip over BLE"
+}
+
+configure_and_build_sim() {
+  require_setup
+  local zoom="${1:-2}"
+  local current_zoom=""
+  if [[ -f "$SIM_BUILD/CMakeCache.txt" ]]; then
+    current_zoom="$(grep '^MONITOR_ZOOM:STRING=' "$SIM_BUILD/CMakeCache.txt" | cut -d= -f2 || true)"
+  fi
+
+  if [[ ! -f "$SIM_BUILD/build.ninja" || "$current_zoom" != "$zoom" ]]; then
+    local cmake_prefix_arg=()
+    if [[ -n "$BREW_PREFIX" ]]; then
+      cmake_prefix_arg=("-DCMAKE_PREFIX_PATH=$BREW_PREFIX")
+    fi
+    cmake -G Ninja \
+      -S "$SIM_DIR" \
+      -B "$SIM_BUILD" \
+      ${cmake_prefix_arg[@]+"${cmake_prefix_arg[@]}"} \
+      -DPython3_EXECUTABLE="$VENV_PY" \
+      -DMONITOR_ZOOM="$zoom"
+  fi
+  cmake --build "$SIM_BUILD" -j"$JOBS"
+
+  # Load generated resource package into simulator's virtual SPI flash if present
+  local res_zip
+  res_zip="$(ls -t "$SIM_BUILD"/resources/infinitime-resources-*.zip 2>/dev/null | head -n 1 || true)"
+  if [[ -n "$res_zip" && -x "$SIM_BUILD/littlefs-do" ]]; then
+    (cd "$SIM_BUILD" && ./littlefs-do res load "$res_zip" >/dev/null 2>&1 || true)
+  fi
+}
+
+cmd_preview() {
+  local zoom="2"
+  local sim_args=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --zoom)
+        zoom="$2"
+        shift 2
+        ;;
+      *)
+        sim_args+=("$1")
+        shift
+        ;;
+    esac
+  done
+  configure_and_build_sim "$zoom"
+  echo "Launching InfiniSim (close window or Ctrl+C to exit)..."
+  cd "$SIM_BUILD"
+  exec ./infinisim ${sim_args[@]+"${sim_args[@]}"}
+}
+
+cmd_build_sim() {
+  local zoom="2"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --zoom)
+        zoom="$2"
+        shift 2
+        ;;
+      *)
+        shift
+        ;;
+    esac
+  done
+  configure_and_build_sim "$zoom"
+  echo "InfiniSim ready: $SIM_BUILD/infinisim"
+}
+
+cmd_build_fw() {
+  require_setup
+  if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+    echo "Docker daemon is not running. Start Docker Desktop, OrbStack, or Colima ('colima start')." >&2
+    exit 1
+  fi
+
+  mkdir -p "$OUT_DIR"
+  echo "Building InfiniTime firmware + DFU package in Docker..."
+  docker run --rm \
+    -v "$FW_DIR:/sources" \
+    --user "$(id -u):$(id -g)" \
+    infinitime/infinitime-build
+
+  cp -f "$FW_DIR"/build/output/pinetime-mcuboot-app-dfu-*.zip "$OUT_DIR/" 2>/dev/null || true
+  cp -f "$FW_DIR"/build/output/infinitime-resources-*.zip "$OUT_DIR/" 2>/dev/null || true
+
+  echo ""
+  echo "Build artifacts copied to $OUT_DIR:"
+  ls -lh "$OUT_DIR"
+}
+
+cmd_status() {
+  require_setup
+  echo "=== InfiniTime modified/new files ==="
+  git -C "$FW_DIR" status -s || true
+  echo ""
+  echo "=== Latest built artifacts ($OUT_DIR) ==="
+  if [[ -d "$OUT_DIR" ]] && [[ -n "$(ls -A "$OUT_DIR" 2>/dev/null)" ]]; then
+    ls -lh "$OUT_DIR"
+  else
+    echo "(none yet — run './pt build')"
+  fi
+}
+
+if [[ $# -lt 1 ]]; then
+  usage
+  exit 0
+fi
+
+cmd="$1"
+shift
+
+case "$cmd" in
+  setup)        cmd_setup "$@" ;;
+  preview)      cmd_preview "$@" ;;
+  build-sim)    cmd_build_sim "$@" ;;
+  new-face)     require_setup; exec "$VENV_PY" "$ROOT/tools/new_watchface.py" new "$@" ;;
+  remove-face)  require_setup; exec "$VENV_PY" "$ROOT/tools/new_watchface.py" remove "$@" ;;
+  list-faces)   require_setup; exec "$VENV_PY" "$ROOT/tools/new_watchface.py" list "$@" ;;
+  build)        cmd_build_fw "$@" ;;
+  scan)         require_setup; exec "$VENV_PY" "$ROOT/tools/ble_scan.py" "$@" ;;
+  flash)        require_setup; exec "$VENV_PY" "$ROOT/tools/ble_flash.py" "$@" ;;
+  status)       cmd_status ;;
+  -h|--help|help) usage ;;
+  *)
+    echo "Unknown command: $cmd" >&2
+    usage
+    exit 1
+    ;;
+esac
