@@ -1,6 +1,6 @@
 # PineTime macOS Watch Face Workshop
 
-> **AS-IS / USE AT YOUR OWN RISK:** This repository is an unofficial, community macOS wrapper and patch set for [InfiniTime](https://github.com/InfiniTimeOrg/InfiniTime) and [InfiniSim](https://github.com/InfiniTimeOrg/InfiniSim). Flashing firmware over BLE carries inherent risk — keep your PineTime charged (ideally on its charging dock) during updates, and always verify your build in the simulator before flashing real hardware. No warranty is provided.
+> **AS-IS / USE AT YOUR OWN RISK:** This repository is an unofficial macOS wrapper and patch set for [InfiniTime](https://github.com/InfiniTimeOrg/InfiniTime) and [InfiniSim](https://github.com/InfiniTimeOrg/InfiniSim). Flashing firmware over BLE carries inherent risk — keep your PineTime charged (ideally on its charging dock) during updates, and always verify your build in the simulator before flashing real hardware. No warranty is provided.
 > Code created heavily with Gemini 4 Neon.
 
 A local macOS workflow for creating, live-previewing, compiling, and BLE-flashing custom **InfiniTime** watch faces for the **PINE64 PineTime** — without needing Linux or a separate mobile flasher app.
